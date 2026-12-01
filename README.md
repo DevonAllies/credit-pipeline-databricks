@@ -160,7 +160,11 @@ Credit teams use **scorecards**: points tables where each applicant characterist
 | `sql/` | Reporting views built with CTEs and window functions | `vw_band_performance`, `vw_monthly_portfolio`, `vw_segment_risk` |
 | `06_export_powerbi` | Exports the views for the Power BI dashboard | `scorecard_powerbi.xlsx` |
 
-Training and scoring share the functions in `src/scorecard.py` (binning, points, bands and PSI), so the two can't drift apart.
+Training and scoring share the functions in `src/scorecard.py` (binning, points, bands and PSI), so the two can't drift apart. Unit tests in `tests/test_scorecard.py` cover the cases that matter in production: scores that land exactly on a band cut-off, missing values, bins the scorecard has never seen, bin edges reloaded from MLflow, and months where a band is empty. They use only pandas, so they run without Spark:
+
+```bash
+python -m pytest tests/test_scorecard.py
+```
 
 **[Download the Power BI dashboard (PDF)](https://devonallies.co.za/projects/credit-scorecard/scorecard_dashboard.pdf)**: actual against expected default rate by band, the monthly trend, PSI and a segment risk ranking.
 
@@ -180,10 +184,13 @@ credit_risk_pipeline/
 ├── 05a_backfill_scores # scores every past month
 ├── 06_export_powerbi   # exports the reporting views for Power BI
 ├── sql/                # reporting views: band performance, monthly portfolio, segment risk
-└── src/
-    ├── cleaning.py     # shared cleaning functions and value mappings
-    ├── quality.py      # shared data quality checks
-    └── scorecard.py    # shared scoring functions: binning, points, bands, PSI
+├── src/
+│   ├── cleaning.py     # shared cleaning functions and value mappings
+│   ├── quality.py      # shared data quality checks
+│   └── scorecard.py    # shared scoring functions: binning, points, bands, PSI
+└── tests/
+    ├── test_cleaning.py    # cleaning functions (needs Spark)
+    └── test_scorecard.py   # scoring functions (pandas only)
 ```
 
 ---
