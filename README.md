@@ -1,6 +1,11 @@
 # Credit Risk Pipeline: South African Lender on Databricks
 
-An end-to-end credit-risk project built on Databricks: messy source files are ingested, cleaned and validated through a bronze/silver/gold lakehouse, turned into a model-ready loan table, and used to train default-prediction models tracked in MLflow. The results feed a written risk report and a [portfolio risk dashboard](https://dbc-6c4cb454-75d3.cloud.databricks.com/dashboardsv3/01f1d37289f81ae5a64c077cede169e6/published?o=7474644303483899).
+An end-to-end credit-risk project built on Databricks, in two parts:
+
+1. **Pipeline:** messy source files are ingested, cleaned and validated through a bronze/silver/gold lakehouse, turned into a model-ready loan table, and used to train default-prediction models tracked in MLflow. The results feed a written risk report and a portfolio risk dashboard.
+2. **Scorecard:** a points-based weight-of-evidence (WoE) scorecard built on the same loans, deployed as a monthly Databricks job with MLflow versioning and PSI drift monitoring, and reported through SQL views and a Power BI dashboard (see [Part 2](#part-2-credit-risk-scorecard)).
+
+Write-ups: [credit risk pipeline](https://devonallies.co.za/projects/credit-risk-pipeline/) · [credit risk scorecard](https://devonallies.co.za/projects/credit-scorecard/)
 
 > **Note:** all data is simulated. It is designed to behave like a South African consumer lender's portfolio, including the data quality problems found in real source systems.
 
@@ -114,9 +119,9 @@ Missing numeric values are filled with the training median, numeric features are
 
 ## Dashboard
 
-**[View the live dashboard on Databricks](https://dbc-6c4cb454-75d3.cloud.databricks.com/dashboardsv3/01f1d37289f81ae5a64c077cede169e6/published?o=7474644303483899)**
+**[Download the full dashboard (PDF)](https://devonallies.co.za/projects/credit-risk-pipeline/dashboard.pdf)**
 
-The dashboard is built on the gold tables and gives a credit manager a one-page view of the portfolio.
+The dashboard is built in Databricks AI/BI on the gold tables and gives a credit manager a one-page view of the portfolio.
 
 **Portfolio overview:** total applications, loans disbursed, principal lent and default rate, with approval decisions and the monthly disbursement trend.
 
@@ -132,6 +137,35 @@ The dashboard is built on the gold tables and gives a credit manager a one-page 
 
 ---
 
+## Part 2: Credit risk scorecard
+
+Credit teams use **scorecards**: points tables where each applicant characteristic adds or removes points, so every decision can be explained. Part 2 turns the matured loans from the gold table into a scorecard, deploys it as a monthly job and monitors it.
+
+| Metric | Value |
+|---|---|
+| Features | Bureau score, employer type, debt-to-income |
+| Scaling | 600 points at odds of 50:1, 20 points to double the odds |
+| Test Gini / KS (out-of-time, 1,256 loans) | **0.305 / 0.246** |
+| Default rate by band (training) | 34.6% in band E down to 9.1% in band A |
+| Backfill | 24 months, 9,564 applications scored |
+| Population stability (PSI) | Below 0.1 every month except the first (0.119, only 46 applications) |
+
+**Interest rate is deliberately excluded.** It had the highest information value of any feature, but it is priced from the bureau score (r = −0.9998). Using it would count the bureau score twice and make the scorecard circular, since the scorecard is what should set the rate.
+
+| Step | What happens | Output |
+|---|---|---|
+| `04_scorecard` | Bins 14 candidate features, calculates WoE and IV, fits a logistic regression on the kept features, scales it to points and sets fixed band cut-offs | MLflow run `woe_scorecard`; `scorecard_woe`, `scorecard_points`, `scorecard_bands` |
+| `05_score_loans` | The monthly job: scores one month (the latest, or the `score_month` parameter) with the scorecard version given by its MLflow run ID, replacing only that month's rows, then logs PSI | `loan_scores`, `psi_monitor` |
+| `05a_backfill_scores` | Runs `05_score_loans` for every past month | full history in `loan_scores` |
+| `sql/` | Reporting views built with CTEs and window functions | `vw_band_performance`, `vw_monthly_portfolio`, `vw_segment_risk` |
+| `06_export_powerbi` | Exports the views for the Power BI dashboard | `scorecard_powerbi.xlsx` |
+
+Training and scoring share the functions in `src/scorecard.py` (binning, points, bands and PSI), so the two can't drift apart.
+
+**[Download the Power BI dashboard (PDF)](https://devonallies.co.za/projects/credit-scorecard/scorecard_dashboard.pdf)**: actual against expected default rate by band, the monthly trend, PSI and a segment risk ranking.
+
+---
+
 ## Repository structure
 
 ```
@@ -141,9 +175,15 @@ credit_risk_pipeline/
 ├── 02_silver           # cleans and validates each table
 ├── 03_gold             # builds the loan table and campaign tables
 ├── 04_model            # trains and evaluates models, logs to MLflow
+├── 04_scorecard        # WoE binning, points and bands, logged to MLflow
+├── 05_score_loans      # monthly scoring job with PSI monitoring
+├── 05a_backfill_scores # scores every past month
+├── 06_export_powerbi   # exports the reporting views for Power BI
+├── sql/                # reporting views: band performance, monthly portfolio, segment risk
 └── src/
     ├── cleaning.py     # shared cleaning functions and value mappings
-    └── quality.py      # shared data quality checks
+    ├── quality.py      # shared data quality checks
+    └── scorecard.py    # shared scoring functions: binning, points, bands, PSI
 ```
 
 ---
@@ -158,23 +198,32 @@ credit_risk_pipeline/
 
 The final cell prints the gold table summary and the AUC and Gini of the latest models. Full run details are in **Experiments → credit_risk_model** in the Databricks sidebar.
 
+Then, for the scorecard:
+
+6. Run `04_scorecard` and copy the MLflow run ID it prints.
+7. Paste it into `RUN_ID` in `05_score_loans`.
+8. Run `05a_backfill_scores` to score past months, or schedule `05_score_loans` as a monthly job (leave `score_month` empty to score the latest month).
+9. Run the three queries in `sql/` to create the views, then `06_export_powerbi` to export them for Power BI.
+
 ---
 
 ## Tech stack
 
-**Databricks** · **PySpark** · **Delta Lake** · **SQL** · **Python** (pandas, scikit-learn) · **MLflow** · **Databricks AI/BI** · **Git / GitHub**
+**Databricks** · **PySpark** · **Delta Lake** · **Spark SQL** · **Python** (pandas, scikit-learn) · **MLflow** · **Databricks AI/BI** · **Power BI** · **Git / GitHub**
 
 ---
 
 ## Limitations and next steps
 
 - **Simulated data:** results show the method, not the performance on a real portfolio.
-- **Moderate predictive power:** a Gini of 0.34 is a reasonable start. Next steps are feature engineering, hyperparameter tuning and comparing a binned (WoE) scorecard.
-- **Calibration:** check that predicted default probabilities match observed default rates, which matters for pricing and provisioning.
-- **Orchestration:** schedule `00_run_all` as a Databricks job, and add monitoring for data drift and model performance over time.
+- **Moderate predictive power:** a Gini of 0.34 for the model and 0.305 for the three-feature scorecard (which leaves out the circular interest rate).
+- **Calibration:** band default rates matched expected rates within about one percentage point, but most matured loans are training loans. Next: validate calibration only on loans the model never saw.
+- **Reject inference:** the scorecard only learns from approved loans.
+- **Alerts:** raise an alert automatically when PSI crosses 0.1, with a minimum monthly volume.
+- **Reporting:** label the 101 loans with no recorded channel as "Unknown" in the views.
 
 ---
 
 ## Author
 
-**Devon-Lee Allies** · [LinkedIn](https://linkedin.com/in/devonallies) · [GitHub](https://github.com/DevonAllies) · [Portfolio](https://devonallies.github.io/DataAnalysisPortfolio)
+**Devon-Lee Allies** · [LinkedIn](https://linkedin.com/in/devonallies) · [GitHub](https://github.com/DevonAllies) · [Portfolio](https://devonallies.co.za)
